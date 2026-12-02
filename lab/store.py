@@ -1,4 +1,5 @@
-"""The lab's own database (SQLite, data/lab.db): agent definitions kept as data, and what the lab did.
+"""The lab's own database: Postgres when DATABASE_URL (or POSTGRES_URL) is set - what Vercel needs, since its disk is
+temporary - else SQLite at <data dir>/lab.db. The same SQL runs on both. What it keeps:
 
 - `definitions` (+ `definition_versions`): agents saved from an organisation, a bundle or the code spec. This is
   method 3, "keep the agents in a database and push them from there" - in Madison it would be a Postgres table.
@@ -15,9 +16,14 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
 
-DB = Path(__file__).resolve().parent.parent / "data" / "lab.db"
+from .config import DATA_DIR, setting
+
+DB = DATA_DIR / "lab.db"
+
+
+def database_url() -> str:
+    return setting("DATABASE_URL") or setting("POSTGRES_URL")
 
 SCHEMA = """
 create table if not exists definitions (
@@ -42,17 +48,42 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class _Postgres:
+    """Gives a psycopg connection sqlite3's `execute(sql with ?, params)`, rows readable by column name."""
+
+    def __init__(self, con):
+        self.con = con
+
+    def execute(self, sql: str, params: tuple = ()):
+        return self.con.execute(sql.replace("?", "%s"), params)
+
+
+_schema_ready: set[str] = set()
+
+
 @contextmanager
 def db():
-    DB.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(DB)
-    con.row_factory = sqlite3.Row
-    con.executescript(SCHEMA)
+    url = database_url()
+    if url:
+        import psycopg  # noqa: PLC0415 - only needed with Postgres
+        from psycopg.rows import dict_row  # noqa: PLC0415
+
+        raw = psycopg.connect(url, row_factory=dict_row, connect_timeout=10)
+        con, close = _Postgres(raw), raw
+        if "pg" not in _schema_ready:
+            for statement in filter(str.strip, SCHEMA.split(";")):
+                raw.execute(statement)
+            _schema_ready.add("pg")
+    else:
+        DB.parent.mkdir(parents=True, exist_ok=True)
+        con = close = sqlite3.connect(DB)
+        con.row_factory = sqlite3.Row
+        con.executescript(SCHEMA)
     try:
         yield con
-        con.commit()
+        close.commit()
     finally:
-        con.close()
+        close.close()
 
 
 # ---- definitions (method 3)
@@ -111,7 +142,9 @@ def runs(limit: int = 30) -> list[dict]:
 
 def record_created(org: str, agent_id: str, name: str, method: str, run_id: str | None) -> None:
     with db() as con:
-        con.execute("insert or replace into created values (?,?,?,?,?,?,null)", (org, agent_id, name, method, run_id, now()))
+        con.execute("insert into created values (?,?,?,?,?,?,null) on conflict(org, agent_id) do update set"
+                    " name=excluded.name, method=excluded.method, run_id=excluded.run_id,"
+                    " created_at=excluded.created_at, deleted_at=null", (org, agent_id, name, method, run_id, now()))
 
 
 def created_by_lab(org: str) -> list[dict]:
@@ -128,7 +161,9 @@ def mark_deleted(org: str, agent_id: str) -> None:
 
 def map_id(org: str, name: str, agent_id: str, source_id: str | None, run_id: str | None) -> None:
     with db() as con:
-        con.execute("insert or replace into id_map values (?,?,?,?,?,?)", (org, name, agent_id, source_id, run_id, now()))
+        con.execute("insert into id_map values (?,?,?,?,?,?) on conflict(org, name) do update set"
+                    " agent_id=excluded.agent_id, source_id=excluded.source_id, run_id=excluded.run_id, at=excluded.at",
+                    (org, name, agent_id, source_id, run_id, now()))
 
 
 def id_map(org: str) -> list[dict]:

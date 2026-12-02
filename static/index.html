@@ -50,6 +50,8 @@
 
   button { font: inherit; font-size: 14px; border-radius: 8px; padding: 7px 14px; cursor: pointer;
     border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); }
+  a.btn { font-size: 14px; border-radius: 8px; padding: 7px 14px; text-decoration: none;
+    border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); }
   button.ghost { background: transparent; color: var(--accent); }
   button.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
   button.small { font-size: 12px; padding: 2px 8px; }
@@ -102,8 +104,8 @@
     <div class="body">
       <p>Saves the agents to a JSON file, then creates them in Organisation 2 from that file. The file can be emailed to a client or kept in git.</p>
       <div class="steps">
-        <div class="step"><span class="n">1</span><button data-go="export">Save agents to a file</button><a class="hint" href="/api/method/bundle/download">Download it</a><span class="hint" id="h-file"></span></div>
-        <div class="step"><span class="n">2</span><input type="file" id="bundle-file" accept=".json,application/json"><span class="hint">A .json file from step 1</span></div>
+        <div class="step"><span class="n">1</span><a class="btn" href="/api/method/bundle/download?source=org1">Download the agents file</a><span class="hint">From Organisation 1, as JSON</span></div>
+        <div class="step"><span class="n">2</span><input type="file" id="bundle-file" accept=".json,application/json"><span class="hint">Choose the file from step 1</span></div>
         <div class="step"><span class="n">3</span><button data-go="import">Upload and create in Organisation 2</button></div>
       </div>
       <div class="result" id="r-file"></div>
@@ -178,8 +180,6 @@ function planTable(p) {
 
 const actions = {
   api:    { out: "#r-api",  run: () => call("POST", "/api/method/api", { source: "org1", target: "org2" }).then(runTable) },
-  export: { out: "#r-file", run: () => call("POST", "/api/method/bundle/export", { source: "org1" })
-              .then(r => `<div class="msg ok">Saved ${r.count} agents to <code>${esc(r.file)}</code>. Download it, then choose it in step 2.</div>`) },
   import: { out: "#r-file", run: async () => {
               const file = $("#bundle-file").files[0];
               if (!file) throw new Error("Choose a file in step 2 first.");
@@ -190,7 +190,7 @@ const actions = {
               return runTable(data);
             } },
   save:   { out: "#r-db",   run: () => call("POST", "/api/method/db/save", { source: "org1" })
-              .then(r => `<div class="msg ok">Saved ${r.saved.length} agents to the database. Now click step 2.</div>`) },
+              .then(r => `<div class="msg ok">Saved ${r.saved.length} agents to the database (${esc(r.storage)}). Now click step 2.</div>`) },
   push:   { out: "#r-db",   run: () => call("POST", "/api/method/db/push/org2").then(runTable) },
   plan:   { out: "#r-sync", run: () => call("POST", "/api/method/sync/plan", { source: "org1", target: "org2" }).then(planTable) },
   sync:   { out: "#r-sync", run: () => call("POST", "/api/method/sync/apply", { source: "org1", target: "org2" }).then(runTable) },
@@ -218,7 +218,7 @@ document.addEventListener("click", async e => {
       let text;
       try {
         const r = await call("POST", "/api/cleanup/org2");
-        const gone = r.deleted.filter(d => d.deleted).length;
+        const gone = r.deleted.filter(d => d.deleted && !d.note).length;
         text = `<div class="msg ok">Deleted ${gone} copied agent${gone === 1 ? "" : "s"} from Organisation 2. Ready to test again.</div>`;
       } catch (err) { text = `<div class="msg bad">${esc(err.message)}</div>`; }
       document.querySelectorAll(".result").forEach(el => el.innerHTML = "");
@@ -247,7 +247,6 @@ async function refresh() {
       ? o.tprm.map(a => `<li><span title="${esc(a.id)}">${esc(a.name)}</span>${o.slug === "org2" ? `<button class="small ghost" data-test="${esc(a.id)}">Test</button>` : ""}</li>`).join("")
       : `<li class="note">None yet</li>`;
   }
-  $("#h-file").textContent = s.bundle ? `Last saved: ${s.bundle.count} agents` : "";
   $("#h-db").textContent = s.database.length ? `In the database: ${s.database.length} agents` : "";
 }
 refresh();

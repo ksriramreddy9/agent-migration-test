@@ -1,6 +1,7 @@
-# Keys live in madison-backend/.env, never here
+# Keys live in .env (local) or Vercel's environment variables, never in git
 .env
 .env.*
+!.env.example
 
 # Runtime data: the lab's database, logs and test results (they hold agent definitions and ids)
 data/
@@ -12,3 +13,5 @@ upload/*.json
 __pycache__/
 *.pyc
 .DS_Store
+.venv/
+.vercel/

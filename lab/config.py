@@ -1,19 +1,30 @@
-"""The two test organisations, from madison-backend/.env (MIGRATION_TEST_1, MIGRATION_TEST_2). The keys stay in this
-process: they are never logged, written to the lab's database, or sent to the browser."""
+"""The lab's settings, from the environment (Vercel) or the lab's own .env (local). The keys stay in this process:
+they are never logged, written to the lab's database, or sent to the browser."""
 
-from dotenv import dotenv_values
+from __future__ import annotations
 
-from .migrate import MADISON_BACKEND
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
 from .studio import Org
 
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env", override=False)  # real environment variables win
 
-def _key(name: str) -> str:
-    value = dotenv_values(MADISON_BACKEND / ".env").get(name) or ""
-    return value.strip().strip('"').strip("'")
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+
+#: Where the lab writes its files. Vercel only allows /tmp, which is wiped between instances.
+DATA_DIR = Path(os.environ.get("LAB_DATA_DIR") or ("/tmp/agent-migration-lab" if ON_VERCEL else ROOT / "data"))
+
+
+def setting(name: str) -> str:
+    return (os.environ.get(name) or "").strip().strip('"').strip("'")
 
 
 def orgs() -> dict[str, Org]:
     return {
-        "org1": Org("org1", "Organisation 1", _key("MIGRATION_TEST_1")),
-        "org2": Org("org2", "Organisation 2", _key("MIGRATION_TEST_2")),
+        "org1": Org("org1", "Organisation 1", setting("MIGRATION_TEST_1")),
+        "org2": Org("org2", "Organisation 2", setting("MIGRATION_TEST_2")),
     }

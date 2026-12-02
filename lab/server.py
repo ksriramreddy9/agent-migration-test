@@ -1,40 +1,68 @@
-"""The migration lab's UI server. Local only (127.0.0.1). The organisations' keys stay in this process: every answer
-is built from `summary()` and the lab's own records, never a raw Studio response.
+"""The migration lab's UI server. The organisations' keys stay in this process: every answer is built from `summary()`
+and the lab's own records, never a raw Studio response.
 
-    python -m uvicorn lab.server:app --host 127.0.0.1 --port 8020
+Every request needs LAB_PASSWORD (HTTP Basic, any username). Without it set, only a local run is allowed; on Vercel
+every request is refused until it is set.
+
+    uvicorn lab.server:app --host 127.0.0.1 --port 8020        (local)
+    index.py exposes `app` for Vercel
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hmac
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from . import migrate, store
-from .config import orgs
-from .studio import Studio, StudioError, agent_id_of, definition, fingerprint, summary
+from .config import DATA_DIR, ON_VERCEL, ROOT, orgs, setting
+from .studio import Studio, StudioError, definition, fingerprint, summary
 
-ROOT = Path(__file__).resolve().parent.parent
 app = FastAPI(title="Agent migration lab", docs_url=None, redoc_url=None, openapi_url=None)
 
 OrgSlug = Literal["org1", "org2"]
-Source = Literal["spec", "org1", "org2", "db", "bundle"]
+Source = Literal["spec", "org1", "org2", "db"]
+PAGE = (ROOT / "static" / "index.html").read_text()
 
+
+# ---------------------------------------------------------------------------------------------- the password
+
+def _password_ok(header: str | None, password: str) -> bool:
+    if not header or not header.startswith("Basic "):
+        return False
+    try:
+        _, _, given = base64.b64decode(header[6:]).decode().partition(":")
+    except (binascii.Error, UnicodeDecodeError):
+        return False
+    return hmac.compare_digest(given.encode(), password.encode())
+
+
+@app.middleware("http")
+async def require_password(request: Request, call_next):
+    password = setting("LAB_PASSWORD")
+    if not password:
+        if ON_VERCEL:
+            return Response("Set LAB_PASSWORD in the Vercel project's environment variables.", status_code=503)
+        return await call_next(request)  # a local run with no password set
+    if not _password_ok(request.headers.get("authorization"), password):
+        return Response("Password needed", status_code=401, headers={"WWW-Authenticate": 'Basic realm="Agent migration"'})
+    return await call_next(request)
+
+
+# ---------------------------------------------------------------------------------------------- helpers
 
 def _org(slug: str):
     org = orgs().get(slug)
     if org is None or not org.ready:
-        raise HTTPException(400, f"{slug} has no key in madison-backend/.env")
+        raise HTTPException(400, f"{slug} has no key: set MIGRATION_TEST_{slug[-1]}")
     return org
-
-
-def _fail(exc: Exception) -> HTTPException:
-    return HTTPException(502, str(exc))
 
 
 @app.exception_handler(StudioError)
@@ -42,67 +70,44 @@ async def _studio_error(_, exc: StudioError):
     return JSONResponse({"detail": str(exc)}, status_code=502)
 
 
-# ---------------------------------------------------------------------------------------------- reading
-
 def _records(source: str, names: list[str] | None = None, tprm_only: bool = True) -> tuple[list[dict], str]:
     """The agents a source holds, as full records (server side only), and the source's label."""
     if source == "spec":
-        records, label = [a["definition"] for a in migrate.spec_agents()], "Madison code spec"
+        spec = migrate.spec_agents()
+        if not spec:
+            raise HTTPException(400, "Madison's code spec is not available here")
+        records, label = [dict(a["definition"]) for a in spec], "Madison code spec"
     elif source in ("org1", "org2"):
         org = _org(source)
         with Studio(org) as s:
             records = s.list_agents()
         records = [r for r in records if not tprm_only or migrate.is_tprm(r.get("name"))]
         label = org.label
-    elif source == "db":
-        records, label = [d["definition"] for d in store.definitions()], "Lab database"
     else:
-        path = ROOT / "bundles" / "tprm-agents.json"
-        if not path.exists():
-            raise HTTPException(400, "No bundle yet: export one first")
-        records, label = migrate.read_bundle(json.loads(path.read_text())), f"Bundle {path.name}"
+        records, label = [d["definition"] for d in store.definitions()], "Lab database"
     if names:
         records = [r for r in records if r.get("name") in names]
     return records, label
 
 
+# ---------------------------------------------------------------------------------------------- reading
+
 @app.get("/api/state")
 def state():
-    o = orgs()
-    spec = migrate.spec_agents()
-    out = {"orgs": [], "spec": [], "database": [], "runs": store.runs(), "bundle": None, "experiments": None}
-    present: dict[str, dict[str, str]] = {}
-    for slug, org in o.items():
-        entry = {"slug": slug, "label": org.label, "ready": org.ready, "total": None, "tprm": [], "error": None,
-                 "lab_created": [r["agent_id"] for r in store.created_by_lab(slug)]}
+    out = {"orgs": [], "database": [], "storage": "Postgres" if store.database_url() else "SQLite"}
+    for slug, org in orgs().items():
+        entry = {"slug": slug, "label": org.label, "ready": org.ready, "total": None, "tprm": [], "error": None}
         if org.ready:
             try:
                 with Studio(org) as s:
                     records = s.list_agents()
                 entry["total"] = len(records)
                 entry["tprm"] = [summary(r) for r in records if migrate.is_tprm(r.get("name"))]
-                entry["others"] = sorted({r.get("name") or "" for r in records if not migrate.is_tprm(r.get("name"))})
-                present[slug] = {a["name"]: a["id"] for a in entry["tprm"]}
             except StudioError as exc:
                 entry["error"] = str(exc)
         out["orgs"].append(entry)
-    for a in spec:
-        out["spec"].append({
-            "name": a["name"], "registry_key": a["registry_key"], "madison_id": a["madison_id"],
-            "model": a["definition"].get("model"), "fingerprint": fingerprint(a["definition"]),
-            "instructions_chars": len(a["definition"].get("agent_instructions") or ""),
-            "in": {slug: present.get(slug, {}).get(a["name"]) for slug in o},
-        })
     out["database"] = [{k: d[k] for k in ("name", "registry_key", "fingerprint", "version", "source", "saved_at")}
                        for d in store.definitions()]
-    bundle = ROOT / "bundles" / "tprm-agents.json"
-    if bundle.exists():
-        b = json.loads(bundle.read_text())
-        out["bundle"] = {"file": bundle.name, "exported_at": b.get("exported_at"), "source": b.get("source"),
-                         "count": b.get("count"), "checksum": (b.get("checksum") or "")[:12]}
-    exp = ROOT / "data" / "experiments.json"
-    if exp.exists():
-        out["experiments"] = json.loads(exp.read_text())
     return out
 
 
@@ -124,60 +129,43 @@ def method_api(body: Move):
         return migrate.apply(records, target, method="1. API to API", source=label)
 
 
-class Export(BaseModel):
+@app.get("/api/method/bundle/download")
+def bundle_download(source: Source = "org1"):
+    """Method 2, step 1: the agents as a JSON file, built now from the source (nothing is kept on the server)."""
+    records, label = _records(source)
+    bundle = migrate.make_bundle(records, label)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
+    return Response(json.dumps(bundle, indent=2, default=str), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="tprm-agents-{stamp}.json"'})
+
+
+@app.post("/api/method/bundle/import/{target}")
+async def bundle_import(target: OrgSlug, file: UploadFile = File(...)):
+    """Method 2, step 2: create every agent in an uploaded file in the target."""
+    try:
+        records = migrate.read_bundle(json.loads((await file.read()).decode()))
+    except (ValueError, UnicodeDecodeError, AttributeError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    with Studio(_org(target)) as t:
+        return migrate.apply(records, t, method="2. File", source=f"File {file.filename}")
+
+
+class Save(BaseModel):
     source: Source
     names: list[str] | None = None
 
 
-@app.post("/api/method/bundle/export")
-def bundle_export(body: Export):
-    """Method 2, step 1: write the agents to a bundle file (also kept in bundles/ for the import button)."""
-    if body.source == "bundle":
-        raise HTTPException(400, "Export from an organisation, the code spec or the database")
-    records, label = _records(body.source, body.names)
-    if body.source == "spec":
-        records = [{**r} for r in records]
-    bundle = migrate.make_bundle(records, label)
-    (ROOT / "bundles" / "tprm-agents.json").write_text(json.dumps(bundle, indent=2, default=str))
-    return {"file": "tprm-agents.json", "count": bundle["count"], "checksum": bundle["checksum"][:12]}
-
-
-@app.get("/api/method/bundle/download")
-def bundle_download():
-    path = ROOT / "bundles" / "tprm-agents.json"
-    if not path.exists():
-        raise HTTPException(404, "No bundle yet")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
-    return FileResponse(path, media_type="application/json", filename=f"tprm-agents-{stamp}.json")
-
-
-@app.post("/api/method/bundle/import/{target}")
-async def bundle_import(target: OrgSlug, file: UploadFile | None = File(None)):
-    """Method 2, step 2: create every agent in a bundle in the target. Without a file, the last exported bundle."""
-    if file is not None:
-        try:
-            bundle = json.loads((await file.read()).decode())
-            records = migrate.read_bundle(bundle)
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise HTTPException(400, str(exc)) from None
-        label = f"Bundle {file.filename}"
-    else:
-        records, label = _records("bundle")
-    with Studio(_org(target)) as t:
-        return migrate.apply(records, t, method="2. Bundle file", source=label)
-
-
 @app.post("/api/method/db/save")
-def db_save(body: Export):
+def db_save(body: Save):
     """Method 3, step 1: keep the agents' definitions in the lab's database (a new version when one changed)."""
     if body.source == "db":
-        raise HTTPException(400, "Save from an organisation, the code spec or the bundle")
+        raise HTTPException(400, "Save from an organisation or the code spec")
     records, label = _records(body.source, body.names)
     saved = []
     for r in records:
         version = store.save_definition(r["name"], definition(r), fingerprint(r), label, migrate.registry_key_for(r["name"]))
         saved.append({"name": r["name"], "version": version})
-    return {"saved": saved}
+    return {"saved": saved, "storage": "Postgres" if store.database_url() else "SQLite"}
 
 
 @app.post("/api/method/db/push/{target}")
@@ -185,7 +173,7 @@ def db_push(target: OrgSlug):
     """Method 3, step 2: create every agent the database holds in the target."""
     records, label = _records("db")
     if not records:
-        raise HTTPException(400, "The database holds no agents yet: save some first")
+        raise HTTPException(400, "The database holds no agents yet: click step 1 first")
     with Studio(_org(target)) as t:
         return migrate.apply(records, t, method="3. Database", source=label)
 
@@ -222,19 +210,20 @@ class Smoke(BaseModel):
 @app.post("/api/smoke")
 def smoke(body: Smoke):
     """One short call to an agent, only one of Madison's TPRM agents in that organisation."""
-    org = _org(body.org)
-    with Studio(org) as s:
+    with Studio(_org(body.org)) as s:
         record = s.get_agent(body.agent_id)
         if not migrate.is_tprm(record.get("name")):
             raise HTTPException(400, "The lab only calls Madison's TPRM agents")
         return {"name": record.get("name"), **migrate.smoke(s, body.agent_id)}
 
 
-@app.post("/api/cleanup/{org}")
-def cleanup(org: OrgSlug):
-    """Delete from an organisation only the agents this lab created there."""
-    with Studio(_org(org)) as s:
-        return {"deleted": migrate.clean_up(s)}
+@app.post("/api/cleanup/org2")
+def cleanup():
+    """Delete from Organisation 2 the copies of Organisation 1's TPRM agents: the ones the lab recorded creating, and
+    any other agent there with the name of one of them. Organisation 1 is never cleaned from the page."""
+    source, _ = _records("org1")
+    with Studio(_org("org2")) as s:
+        return {"deleted": migrate.clean_up(s, copies_of={r.get("name") for r in source})}
 
 
 @app.get("/api/registry/{org}")
@@ -244,7 +233,7 @@ def registry(org: OrgSlug):
 
 @app.get("/")
 def index():
-    return FileResponse(ROOT / "static" / "index.html", headers={"Cache-Control": "no-store"})
+    return HTMLResponse(PAGE, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/favicon.ico")

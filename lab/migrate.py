@@ -17,8 +17,11 @@ id map (name -> new id) that Madison's registry needs, and checks each new agent
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
+import os
+import re
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -27,15 +30,21 @@ from pathlib import Path
 from . import store
 from .studio import Org, Studio, StudioError, agent_id_of, behaviour, definition, dependencies, differences, fingerprint, order_for_create, remap_managed
 
-MADISON_BACKEND = Path.home() / "Desktop" / "madison-backend"
+#: A madison-backend checkout, needed only to seed agents from Madison's code (lab/experiments.py). The page works
+#: without it: it copies whatever TPRM agents Organisation 1 holds.
+MADISON_BACKEND = Path(os.environ.get("MADISON_BACKEND_DIR") or Path.home() / "Desktop" / "madison-backend")
 BUNDLE_FORMAT = "madison.lyzr-agents/1"
 
 
 # ---------------------------------------------------------------------------------------------- sources
 
-def spec_agents() -> list[dict]:
+@functools.cache
+def spec_agents() -> tuple[dict, ...]:
     """Madison's TPRM agents as the code declares them (scripts/lyzr/tprm_linker_agents_spec.py), with the id each
-    has in Madison's own workspace (app/modules/third_party_risk/agents/__init__.py), read from the files only."""
+    has in Madison's own workspace (app/modules/third_party_risk/agents/__init__.py), read from the files only.
+    Empty when there is no madison-backend checkout (e.g. on Vercel)."""
+    if not (MADISON_BACKEND / "scripts" / "lyzr" / "tprm_linker_agents_spec.py").exists():
+        return ()
     if str(MADISON_BACKEND) not in sys.path:
         sys.path.insert(0, str(MADISON_BACKEND))
     from scripts.lyzr.tprm_linker_agents_spec import AGENTS  # noqa: PLC0415
@@ -46,7 +55,7 @@ def spec_agents() -> list[dict]:
         payload = dict(a["payload"])
         key = f"LK_{a['key'].upper()}_AGENT"
         out.append({"name": payload["name"], "registry_key": key, "madison_id": registry.get(a["key"]), "definition": payload})
-    return out
+    return tuple(out)
 
 
 def _registry_ids() -> dict[str, str]:
@@ -67,7 +76,13 @@ def is_tprm(name: str | None) -> bool:
 
 
 def registry_key_for(name: str) -> str | None:
-    return next((a["registry_key"] for a in spec_agents() if a["name"] == name), None)
+    """The agent's key in Madison's TPR registry: from the spec when it is here, else from the name the spec gives
+    every Linker agent ("TPRM Linker - Vendor Finder" -> LK_VENDOR_FINDER_AGENT)."""
+    known = next((a["registry_key"] for a in spec_agents() if a["name"] == name), None)
+    if known:
+        return known
+    match = re.fullmatch(r"TPRM Linker - (.+)", name or "")
+    return f"LK_{re.sub(r'[^A-Z0-9]+', '_', match.group(1).upper()).strip('_')}_AGENT" if match else None
 
 
 # ---------------------------------------------------------------------------------------------- bundles
@@ -170,10 +185,17 @@ def smoke(target: Studio, agent_id: str) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
-def clean_up(target: Studio) -> list[dict]:
-    """Delete, from the target, only the agents this lab created there (store.created) - nothing else."""
+def clean_up(target: Studio, copies_of: set[str] | None = None) -> list[dict]:
+    """Delete, from the target, the agents this lab created there (store.created) - nothing else. With `copies_of`
+    (names of the source's agents), also any agent in the target with one of those names: the lab's ledger may be
+    gone (Vercel's disk is temporary), but a copy is still a copy. Only ever used on the test target."""
+    rows = store.created_by_lab(target.org.slug)
+    if copies_of:
+        known = {r["agent_id"] for r in rows}
+        rows += [{"agent_id": agent_id_of(r), "name": r.get("name")} for r in target.list_agents()
+                 if r.get("name") in copies_of and agent_id_of(r) not in known]
     out = []
-    for row in store.created_by_lab(target.org.slug):
+    for row in rows:
         try:
             target.delete_agent(row["agent_id"])
             store.mark_deleted(target.org.slug, row["agent_id"])

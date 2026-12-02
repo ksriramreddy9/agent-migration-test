@@ -11,10 +11,10 @@ import time
 from pathlib import Path
 
 from . import migrate, store
-from .config import orgs
+from .config import DATA_DIR, orgs
 from .studio import Studio, StudioError, agent_id_of, definition, fingerprint
 
-OUT = Path(__file__).resolve().parent.parent / "data" / "experiments.json"
+OUT = DATA_DIR / "experiments.json"
 log: dict = {"steps": []}
 
 
@@ -65,7 +65,7 @@ def main() -> None:
 
         # 3. Method 2: bundle file.
         bundle = migrate.make_bundle(source, o["org1"].label)
-        path = Path(__file__).resolve().parent.parent / "bundles" / "tprm-agents.json"
+        path = DATA_DIR / "tprm-agents.json"
         path.write_text(json.dumps(bundle, indent=2, default=str))
         m2 = migrate.apply(migrate.read_bundle(json.loads(path.read_text())), org2, method="2. Bundle file",
                            source=path.name)

@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.venv/
+data/
+bundles/
+upload/
+__pycache__/
+*.pyc
+.DS_Store
