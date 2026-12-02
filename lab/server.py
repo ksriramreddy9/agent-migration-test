@@ -1,8 +1,8 @@
 """The migration lab's UI server. The organisations' keys stay in this process: every answer is built from `summary()`
 and the lab's own records, never a raw Studio response.
 
-Every request needs LAB_PASSWORD (HTTP Basic, any username). Without it set, only a local run is allowed; on Vercel
-every request is refused until it is set.
+On Vercel every request needs LAB_PASSWORD (HTTP Basic, any username), and with it unset every request is refused.
+A local run (listening on 127.0.0.1) needs no password.
 
     uvicorn lab.server:app --host 127.0.0.1 --port 8020        (local)
     index.py exposes `app` for Vercel
@@ -46,11 +46,11 @@ def _password_ok(header: str | None, password: str) -> bool:
 
 @app.middleware("http")
 async def require_password(request: Request, call_next):
+    if not ON_VERCEL:
+        return await call_next(request)  # a local run: the server listens on 127.0.0.1 only
     password = setting("LAB_PASSWORD")
     if not password:
-        if ON_VERCEL:
-            return Response("Set LAB_PASSWORD in the Vercel project's environment variables.", status_code=503)
-        return await call_next(request)  # a local run with no password set
+        return Response("Set LAB_PASSWORD in the Vercel project's environment variables.", status_code=503)
     if not _password_ok(request.headers.get("authorization"), password):
         return Response("Password needed", status_code=401, headers={"WWW-Authenticate": 'Basic realm="Agent migration"'})
     return await call_next(request)
