@@ -1,0 +1,14 @@
+# Keys live in madison-backend/.env, never here
+.env
+.env.*
+
+# Runtime data: the lab's database, logs and test results (they hold agent definitions and ids)
+data/
+
+# Exported agent files: they hold the agents' full instructions
+bundles/*.json
+upload/*.json
+
+__pycache__/
+*.pyc
+.DS_Store

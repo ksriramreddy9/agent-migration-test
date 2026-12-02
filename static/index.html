@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent migration</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #fff; --fg: #1d1f1c; --muted: #6b6f68; --line: #e2e3de;
+    --accent: #2f5bd3; --accent-fg: #fff; --ok: #1f7a3d; --bad: #b3261e; --soft: #eef1fb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151614; --card: #1e201d; --fg: #ecede9; --muted: #9a9e96; --line: #33362f;
+      --accent: #7d9cf0; --accent-fg: #10131c; --ok: #5cc27d; --bad: #f08a80; --soft: #232838; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; display: grid; gap: 20px; }
+  h1 { font-size: 22px; margin: 0; }
+  .sub { color: var(--muted); margin: 4px 0 0; }
+
+  .orgs { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: stretch; }
+  .arrow { align-self: center; color: var(--muted); font-size: 22px; }
+  .org { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .org h2 { font-size: 14px; margin: 0; }
+  .org .count { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .org .what { color: var(--muted); font-size: 13px; font-weight: 400; }
+  .org ul { list-style: none; padding: 0; margin: 8px 0 0; font-size: 13px; display: grid; gap: 2px; }
+  .org li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .org li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 640px) { .orgs { grid-template-columns: 1fr; } .arrow { transform: rotate(90deg); justify-self: center; } }
+
+  details { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  summary { cursor: pointer; padding: 14px 16px; display: flex; gap: 12px; align-items: baseline; list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary::before { content: "›"; color: var(--muted); transition: transform .15s; display: inline-block; }
+  details[open] summary::before { transform: rotate(90deg); }
+  summary b { font-size: 16px; }
+  summary .tag { margin-left: auto; font-size: 12px; color: var(--accent); background: var(--soft); padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+  .body { padding: 0 16px 16px 36px; display: grid; gap: 14px; }
+  .body p { margin: 0; max-width: 62ch; }
+  .steps { display: grid; gap: 8px; }
+  .step { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .step .n { width: 22px; height: 22px; border-radius: 50%; background: var(--soft); color: var(--accent);
+    display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none; }
+  .step .hint { color: var(--muted); font-size: 13px; }
+  .step a.hint { color: var(--accent); }
+  .step input[type=file] { font: inherit; font-size: 13px; color: var(--muted); max-width: 100%; }
+
+  button { font: inherit; font-size: 14px; border-radius: 8px; padding: 7px 14px; cursor: pointer;
+    border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); }
+  button.ghost { background: transparent; color: var(--accent); }
+  button.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
+  button.small { font-size: 12px; padding: 2px 8px; }
+  button:disabled { opacity: .5; cursor: wait; }
+
+  .result { display: grid; gap: 10px; }
+  .result:empty { display: none; }
+  .msg { font-size: 14px; }
+  .msg.ok { color: var(--ok); } .msg.bad { color: var(--bad); }
+  .msg a { color: var(--accent); }
+  .tablewrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .yes { color: var(--ok); } .no { color: var(--bad); }
+
+  .note { color: var(--muted); font-size: 13px; }
+  .faq { padding: 0 16px 16px 36px; display: grid; gap: 8px; }
+  .faq p { margin: 0; max-width: 62ch; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Agent migration</h1>
+    <p class="sub">Copy Madison's TPRM agents from Organisation 1 into Organisation 2. Open a method, click its buttons in order, then delete the copies and try another.</p>
+  </header>
+
+  <section class="orgs">
+    <div class="org" id="org1"><h2>Organisation 1</h2><div class="what">From: holds the agents</div><div class="count">…</div><ul></ul></div>
+    <div class="arrow">→</div>
+    <div class="org" id="org2"><h2>Organisation 2</h2><div class="what">To: the client's organisation</div><div class="count">…</div><ul></ul>
+      <div style="margin-top:10px"><button class="danger" data-delete>Delete copied agents</button></div></div>
+  </section>
+
+  <details open>
+    <summary><b>Method 1: API to API</b><span class="tag">quickest</span></summary>
+    <div class="body">
+      <p>Reads the agents from Organisation 1 with its key and creates them in Organisation 2 with its key, in one go.</p>
+      <div class="steps">
+        <div class="step"><span class="n">1</span><button data-go="api">Copy to Organisation 2</button></div>
+      </div>
+      <div class="result" id="r-api"></div>
+    </div>
+  </details>
+
+  <details>
+    <summary><b>Method 2: File</b><span class="tag">send to a client</span></summary>
+    <div class="body">
+      <p>Saves the agents to a JSON file, then creates them in Organisation 2 from that file. The file can be emailed to a client or kept in git.</p>
+      <div class="steps">
+        <div class="step"><span class="n">1</span><button data-go="export">Save agents to a file</button><a class="hint" href="/api/method/bundle/download">Download it</a><span class="hint" id="h-file"></span></div>
+        <div class="step"><span class="n">2</span><input type="file" id="bundle-file" accept=".json,application/json"><span class="hint">A .json file from step 1</span></div>
+        <div class="step"><span class="n">3</span><button data-go="import">Upload and create in Organisation 2</button></div>
+      </div>
+      <div class="result" id="r-file"></div>
+    </div>
+  </details>
+
+  <details>
+    <summary><b>Method 3: Database</b><span class="tag">one-click push</span></summary>
+    <div class="body">
+      <p>Saves the agents in our database, then pushes them to Organisation 2 with one click, any time later.</p>
+      <div class="steps">
+        <div class="step"><span class="n">1</span><button data-go="save">Save agents to the database</button><span class="hint" id="h-db"></span></div>
+        <div class="step"><span class="n">2</span><button data-go="push">Push to Organisation 2</button></div>
+      </div>
+      <div class="result" id="r-db"></div>
+    </div>
+  </details>
+
+  <details>
+    <summary><b>Method 4: Sync</b><span class="tag">recommended</span></summary>
+    <div class="body">
+      <p>Compares the two organisations by agent name. Creates the missing agents and updates the changed ones. Running it again keeps the same IDs.</p>
+      <div class="steps">
+        <div class="step"><span class="n">1</span><button class="ghost" data-go="plan">Preview changes</button><span class="hint">Nothing is written</span></div>
+        <div class="step"><span class="n">2</span><button data-go="sync">Sync to Organisation 2</button></div>
+      </div>
+      <div class="result" id="r-sync"></div>
+    </div>
+  </details>
+
+  <details>
+    <summary><b>Can the agent IDs stay the same?</b></summary>
+    <div class="faq">
+      <p><b>No.</b> Lyzr gives every new agent a new ID, and its API has no way to choose one (we tested it). Every method above shows the new IDs, ready for Madison's agent list.</p>
+      <p><b>Which method to use:</b> Method 4. After the first sync the IDs never change again, and later changes go out by running it once more.</p>
+    </div>
+  </details>
+</main>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+async function call(method, url, body) {
+  const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+  return data;
+}
+
+function show(id, html) { $(id).innerHTML = html; }
+const deleteBtn = `<div><button class="danger" data-delete>Delete copied agents from Organisation 2</button></div>`;
+const actionWord = { create: "Created", update: "Updated", unchanged: "No change", failed: "Failed" };
+
+function runTable(run) {
+  const n = run.agents.length, good = run.agents.filter(a => a.matches).length;
+  const head = run.failed
+    ? `<div class="msg bad">${run.failed} of ${n} failed.</div>`
+    : `<div class="msg ok">Done: ${good} of ${n} agents are exact copies in Organisation 2.</div>`;
+  const rows = run.agents.map(a => `<tr>
+      <td>${esc(a.name)}</td><td>${actionWord[a.action] || esc(a.action)}</td>
+      <td><code>${esc(a.target_id || "")}</code></td>
+      <td>${a.matches ? '<span class="yes">✓</span>' : `<span class="no">✗ ${esc(a.error || (a.differences || []).join(", "))}</span>`}</td></tr>`).join("");
+  return `${head}<div class="tablewrap"><table><tr><th>Agent</th><th>What happened</th><th>New ID in Organisation 2</th><th>Exact copy</th></tr>${rows}</table></div>${deleteBtn}`;
+}
+
+function planTable(p) {
+  const word = { create: "Will create", update: "Will update", unchanged: "No change" };
+  const rows = p.plan.map(r => `<tr><td>${esc(r.name)}</td><td>${word[r.action] || esc(r.action)}</td></tr>`).join("");
+  return `<div class="msg">Preview only. Click step 2 to apply it.</div><div class="tablewrap"><table><tr><th>Agent</th><th>Sync will</th></tr>${rows}</table></div>`;
+}
+
+const actions = {
+  api:    { out: "#r-api",  run: () => call("POST", "/api/method/api", { source: "org1", target: "org2" }).then(runTable) },
+  export: { out: "#r-file", run: () => call("POST", "/api/method/bundle/export", { source: "org1" })
+              .then(r => `<div class="msg ok">Saved ${r.count} agents to <code>${esc(r.file)}</code>. Download it, then choose it in step 2.</div>`) },
+  import: { out: "#r-file", run: async () => {
+              const file = $("#bundle-file").files[0];
+              if (!file) throw new Error("Choose a file in step 2 first.");
+              const form = new FormData(); form.append("file", file);
+              const r = await fetch("/api/method/bundle/import/org2", { method: "POST", body: form });
+              const data = await r.json().catch(() => ({}));
+              if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+              return runTable(data);
+            } },
+  save:   { out: "#r-db",   run: () => call("POST", "/api/method/db/save", { source: "org1" })
+              .then(r => `<div class="msg ok">Saved ${r.saved.length} agents to the database. Now click step 2.</div>`) },
+  push:   { out: "#r-db",   run: () => call("POST", "/api/method/db/push/org2").then(runTable) },
+  plan:   { out: "#r-sync", run: () => call("POST", "/api/method/sync/plan", { source: "org1", target: "org2" }).then(planTable) },
+  sync:   { out: "#r-sync", run: () => call("POST", "/api/method/sync/apply", { source: "org1", target: "org2" }).then(runTable) },
+};
+
+async function busy(btn, fn) {
+  const all = document.querySelectorAll("button");
+  all.forEach(b => b.disabled = true);
+  const label = btn.textContent; btn.textContent = "Working…";
+  try { await fn(); } finally { if (btn.textContent === "Working…") btn.textContent = label; document.querySelectorAll("button").forEach(b => b.disabled = false); }
+}
+
+document.addEventListener("click", async e => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  if (btn.dataset.go) {
+    const a = actions[btn.dataset.go];
+    await busy(btn, async () => {
+      try { show(a.out, await a.run()); } catch (err) { show(a.out, `<div class="msg bad">${esc(err.message)}</div>`); }
+      await refresh();
+    });
+  } else if ("delete" in btn.dataset) {
+    const where = btn.closest(".result") || $("details[open] .result") || $("#r-api");
+    await busy(btn, async () => {
+      let text;
+      try {
+        const r = await call("POST", "/api/cleanup/org2");
+        const gone = r.deleted.filter(d => d.deleted).length;
+        text = `<div class="msg ok">Deleted ${gone} copied agent${gone === 1 ? "" : "s"} from Organisation 2. Ready to test again.</div>`;
+      } catch (err) { text = `<div class="msg bad">${esc(err.message)}</div>`; }
+      document.querySelectorAll(".result").forEach(el => el.innerHTML = "");
+      where.innerHTML = text;
+      await refresh();
+    });
+  } else if (btn.dataset.test) {
+    await busy(btn, async () => {
+      try {
+        const r = await call("POST", "/api/smoke", { org: "org2", agent_id: btn.dataset.test });
+        btn.textContent = r.ok ? "Answered ✓" : "No answer ✗";
+        btn.title = r.ok ? r.reply : r.error;
+      } catch (err) { btn.textContent = "Error"; btn.title = err.message; }
+    });
+  }
+});
+
+async function refresh() {
+  let s;
+  try { s = await call("GET", "/api/state"); } catch (err) { return; }
+  for (const o of s.orgs) {
+    const card = $("#" + o.slug);
+    if (o.error || !o.ready) { $(".count", card).textContent = "?"; $("ul", card).innerHTML = `<li class="no">${esc(o.error || "No key in .env")}</li>`; continue; }
+    $(".count", card).innerHTML = `${o.tprm.length} <span class="what">TPRM agents</span>`;
+    $("ul", card).innerHTML = o.tprm.length
+      ? o.tprm.map(a => `<li><span title="${esc(a.id)}">${esc(a.name)}</span>${o.slug === "org2" ? `<button class="small ghost" data-test="${esc(a.id)}">Test</button>` : ""}</li>`).join("")
+      : `<li class="note">None yet</li>`;
+  }
+  $("#h-file").textContent = s.bundle ? `Last saved: ${s.bundle.count} agents` : "";
+  $("#h-db").textContent = s.database.length ? `In the database: ${s.database.length} agents` : "";
+}
+refresh();
+</script>
+</body>
+</html>
